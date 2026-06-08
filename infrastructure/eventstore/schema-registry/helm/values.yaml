@@ -1,0 +1,60 @@
+replicaCount: 1
+
+image:
+  repository: confluentinc/cp-schema-registry
+  tag: "7.6.1"
+  pullPolicy: IfNotPresent
+
+nameOverride: ""
+fullnameOverride: schema-registry
+
+service:
+  type: ClusterIP
+  port: 8081
+
+namespace: dwosm-eventstore
+
+kafka:
+  # Bootstrap servers for the provisioned DWOSM Kafka cluster (TLS listener).
+  bootstrapServers: "SSL://kafka.dwosm-eventstore.svc.cluster.local:9093"
+
+tls:
+  secretName: schema-registry-tls
+  mountPath: /etc/schema-registry/ssl
+  keystoreKey: keystore.jks
+  truststoreKey: truststore.jks
+  keystorePasswordKey: keystore-password
+  truststorePasswordKey: truststore-password
+
+# Confluent Schema Registry SSL settings for Kafka broker connectivity.
+# These map to SCHEMA_REGISTRY_KAFKASTORE_SSL_* environment variables.
+schema:
+  registry:
+    ssl:
+      keystore:
+        location: /etc/schema-registry/ssl/keystore.jks
+      truststore:
+        location: /etc/schema-registry/ssl/truststore.jks
+    kafkastore:
+      security:
+        protocol: SSL
+      ssl:
+        endpoint:
+          identification:
+            algorithm: ""
+    compatibility:
+      level: backward
+
+heapOptions: "-Xms512M -Xmx512M"
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    cpu: "1"
+    memory: 1Gi
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

@@ -11,3 +11,11 @@ dist/
 build/
 .idea/
 *.log
+
+# TLS keystores and private keys (generated locally; use K8s secrets in cluster)
+infrastructure/eventstore/schema-registry/tls/*.jks
+infrastructure/eventstore/schema-registry/tls/*.p12
+infrastructure/eventstore/schema-registry/tls/*.pem
+infrastructure/eventstore/schema-registry/tls/*.csr
+infrastructure/eventstore/schema-registry/tls/*.srl
+infrastructure/eventstore/schema-registry/tls/credentials.env
