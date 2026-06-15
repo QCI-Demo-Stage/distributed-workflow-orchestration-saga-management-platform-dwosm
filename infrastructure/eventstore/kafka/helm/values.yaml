@@ -1,0 +1,56 @@
+replicaCount: 1
+
+image:
+  repository: confluentinc/cp-kafka
+  tag: "7.6.1"
+  pullPolicy: IfNotPresent
+
+nameOverride: ""
+fullnameOverride: kafka
+
+namespace: dwosm-eventstore
+
+service:
+  port: 9092
+  tlsPort: 9093
+
+terminationGracePeriodSeconds: 30
+
+podDisruptionBudget:
+  enabled: false
+  minAvailable: 2
+
+podAntiAffinity:
+  enabled: false
+  topologyKey: topology.kubernetes.io/zone
+
+kafka:
+  brokerId: ""
+  offsetsTopicReplicationFactor: 1
+  transactionStateLogReplicationFactor: 1
+  transactionStateLogMinIsr: 1
+  defaultReplicationFactor: 1
+  minInsyncReplicas: 1
+
+tls:
+  enabled: false
+  secretName: kafka-tls
+  mountPath: /etc/kafka/secrets
+
+heapOptions: "-Xms1G -Xmx1G"
+
+resources:
+  requests:
+    cpu: 500m
+    memory: 2Gi
+  limits:
+    cpu: "2"
+    memory: 4Gi
+
+persistence:
+  enabled: true
+  size: 50Gi
+  storageClass: ""
+
+nodeSelector: {}
+tolerations: []
