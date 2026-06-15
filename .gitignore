@@ -11,3 +11,10 @@ dist/
 build/
 .idea/
 *.log
+
+# Kafka / event store TLS material
+infrastructure/eventstore/kafka/tls/*.jks
+infrastructure/eventstore/kafka/tls/*.p12
+infrastructure/eventstore/kafka/tls/*.pem
+infrastructure/eventstore/kafka/tls/*.key
+infrastructure/eventstore/kafka/tls/*.crt

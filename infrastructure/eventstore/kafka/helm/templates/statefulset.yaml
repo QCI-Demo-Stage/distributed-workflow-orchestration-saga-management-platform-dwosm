@@ -1,0 +1,160 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "dwosm-kafka.fullname" . }}-broker
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "dwosm-kafka.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ include "dwosm-kafka.fullname" . }}
+  replicas: {{ .Values.replicaCount }}
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      {{- include "dwosm-kafka.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "dwosm-kafka.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/part-of: dwosm
+    spec:
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      {{- if .Values.podAntiAffinity.enabled }}
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  {{- include "dwosm-kafka.selectorLabels" . | nindent 18 }}
+              topologyKey: {{ .Values.podAntiAffinity.topologyKey | quote }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: kafka
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - bash
+            - -ec
+            - |
+              export KAFKA_BROKER_ID=${HOSTNAME##*-}
+              exec /etc/confluent/docker/run
+          ports:
+            - name: plaintext
+              containerPort: {{ .Values.service.port }}
+              protocol: TCP
+            {{- if .Values.tls.enabled }}
+            - name: tls
+              containerPort: {{ .Values.service.tlsPort }}
+              protocol: TCP
+            {{- end }}
+          env:
+            - name: KAFKA_HEAP_OPTS
+              value: {{ .Values.heapOptions | quote }}
+            - name: KAFKA_ZOOKEEPER_CONNECT
+              value: "zookeeper:2181"
+            - name: KAFKA_LISTENERS
+              {{- if .Values.tls.enabled }}
+              value: "PLAINTEXT://0.0.0.0:{{ .Values.service.port }},SSL://0.0.0.0:{{ .Values.service.tlsPort }}"
+              {{- else }}
+              value: "PLAINTEXT://0.0.0.0:{{ .Values.service.port }}"
+              {{- end }}
+            - name: KAFKA_ADVERTISED_LISTENERS
+              {{- if .Values.tls.enabled }}
+              value: "PLAINTEXT://$(POD_NAME).{{ include "dwosm-kafka.fullname" . }}.{{ .Values.namespace }}.svc.cluster.local:{{ .Values.service.port }},SSL://$(POD_NAME).{{ include "dwosm-kafka.fullname" . }}.{{ .Values.namespace }}.svc.cluster.local:{{ .Values.service.tlsPort }}"
+              {{- else }}
+              value: "PLAINTEXT://$(POD_NAME).{{ include "dwosm-kafka.fullname" . }}.{{ .Values.namespace }}.svc.cluster.local:{{ .Values.service.port }}"
+              {{- end }}
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR
+              value: {{ .Values.kafka.offsetsTopicReplicationFactor | quote }}
+            - name: KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR
+              value: {{ .Values.kafka.transactionStateLogReplicationFactor | quote }}
+            - name: KAFKA_TRANSACTION_STATE_LOG_MIN_ISR
+              value: {{ .Values.kafka.transactionStateLogMinIsr | quote }}
+            - name: KAFKA_DEFAULT_REPLICATION_FACTOR
+              value: {{ .Values.kafka.defaultReplicationFactor | quote }}
+            - name: KAFKA_MIN_INSYNC_REPLICAS
+              value: {{ .Values.kafka.minInsyncReplicas | quote }}
+            {{- if .Values.tls.enabled }}
+            - name: KAFKA_SSL_KEYSTORE_LOCATION
+              value: {{ printf "%s/keystore.jks" .Values.tls.mountPath | quote }}
+            - name: KAFKA_SSL_TRUSTSTORE_LOCATION
+              value: {{ printf "%s/truststore.jks" .Values.tls.mountPath | quote }}
+            - name: KAFKA_SSL_KEYSTORE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.tls.secretName }}
+                  key: keystore-password
+            - name: KAFKA_SSL_TRUSTSTORE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.tls.secretName }}
+                  key: truststore-password
+            - name: KAFKA_SSL_ENDPOINT_IDENTIFICATION_ALGORITHM
+              value: ""
+            {{- end }}
+          {{- if .Values.tls.enabled }}
+          volumeMounts:
+            - name: tls-material
+              mountPath: {{ .Values.tls.mountPath }}
+              readOnly: true
+          {{- end }}
+          lifecycle:
+            preStop:
+              exec:
+                command:
+                  - /bin/sh
+                  - -c
+                  - kafka-server-stop
+          readinessProbe:
+            tcpSocket:
+              port: plaintext
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          livenessProbe:
+            tcpSocket:
+              port: plaintext
+            initialDelaySeconds: 60
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+      {{- if .Values.tls.enabled }}
+      volumes:
+        - name: tls-material
+          secret:
+            secretName: {{ .Values.tls.secretName }}
+            items:
+              - key: keystore.jks
+                path: keystore.jks
+              - key: truststore.jks
+                path: truststore.jks
+      {{- end }}
+  {{- if .Values.persistence.enabled }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        {{- if .Values.persistence.storageClass }}
+        storageClassName: {{ .Values.persistence.storageClass | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.persistence.size }}
+  {{- end }}

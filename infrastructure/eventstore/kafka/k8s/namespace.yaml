@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: dwosm-eventstore
+  labels:
+    app.kubernetes.io/part-of: dwosm
+    app.kubernetes.io/component: eventstore
