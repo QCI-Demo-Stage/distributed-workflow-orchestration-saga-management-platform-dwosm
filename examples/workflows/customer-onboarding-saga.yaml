@@ -1,0 +1,236 @@
+apiVersion: dwosm.io/v1alpha1
+kind: WorkflowDefinition
+metadata:
+  name: customer-onboarding-saga
+  version: "1.2.0"
+  description: Bank customer onboarding with KYC verification, account provisioning, and welcome communications.
+  labels:
+    domain: banking
+    pattern: saga
+    compliance: kyc
+
+spec:
+  executionMode: saga
+  idempotencyKey: "${ workflow.input.applicationId }"
+
+  input:
+    required:
+      - applicationId
+      - customer
+    properties:
+      applicationId:
+        type: string
+        format: uuid
+      customer:
+        type: object
+        description: Customer profile submitted with the application.
+      productCode:
+        type: string
+        default: CHECKING_STANDARD
+
+  output:
+    applicationId: "${ workflow.input.applicationId }"
+    accountId: "${ steps['create-account'].output.accountId }"
+    onboardingStatus: "${ steps['send-welcome'].output.status }"
+
+  defaults:
+    timeout: 2m
+    retry:
+      maxAttempts: 3
+      initialInterval: 2s
+      backoffCoefficient: 2
+
+  compensation:
+    strategy: reverse-order
+    continueOnError: true
+    maxDuration: 30m
+
+  onError:
+    strategy: compensate
+    terminalStatus: compensated
+
+  eventStore:
+    enabled: true
+    emitStepEvents: true
+    emitCompensationEvents: true
+    correlationId: "${ workflow.input.applicationId }"
+    streamPrefix: onboarding-saga
+    payloadRedaction:
+      - "$.workflow.input.customer.ssn"
+      - "$.workflow.input.customer.dateOfBirth"
+
+  timeouts:
+    execution: 24h
+    run: 12h
+
+  steps:
+    - id: validate-application
+      name: Validate Application Data
+      type: activity
+      activity: onboarding.ValidateApplication
+      input:
+        applicationId: "${ workflow.input.applicationId }"
+        customer: "${ workflow.input.customer }"
+        productCode: "${ workflow.input.productCode }"
+      output:
+        valid: "${ step.result.valid }"
+        riskTier: "${ step.result.riskTier }"
+      compensation:
+        activity: onboarding.VoidValidation
+        input:
+          applicationId: "${ workflow.input.applicationId }"
+        idempotent: true
+
+    - id: application-valid
+      type: choice
+      choices:
+        - when: "${ steps['validate-application'].output.valid == true }"
+          next: run-kyc-parallel
+        - default: true
+          next: reject-application
+
+    - id: run-kyc-parallel
+      name: Parallel KYC Checks
+      type: parallel
+      join: all
+      branches:
+        - id: identity-check
+          steps:
+            - id: verify-identity
+              type: activity
+              activity: kyc.VerifyIdentity
+              input:
+                applicationId: "${ workflow.input.applicationId }"
+                customer: "${ workflow.input.customer }"
+              output:
+                passed: "${ step.result.passed }"
+                referenceId: "${ step.result.referenceId }"
+              compensation:
+                activity: kyc.RevokeIdentityCheck
+                input:
+                  referenceId: "${ steps['verify-identity'].output.referenceId }"
+                idempotent: true
+
+        - id: sanctions-check
+          steps:
+            - id: screen-sanctions
+              type: activity
+              activity: kyc.ScreenSanctionsList
+              input:
+                applicationId: "${ workflow.input.applicationId }"
+                fullName: "${ workflow.input.customer.fullName }"
+                dateOfBirth: "${ workflow.input.customer.dateOfBirth }"
+              output:
+                cleared: "${ step.result.cleared }"
+                screeningId: "${ step.result.screeningId }"
+              compensation:
+                activity: kyc.ArchiveScreeningRecord
+                input:
+                  screeningId: "${ steps['screen-sanctions'].output.screeningId }"
+                idempotent: true
+
+      next: evaluate-kyc
+
+    - id: evaluate-kyc
+      name: Evaluate KYC Outcomes
+      type: choice
+      choices:
+        - when: "${ steps['verify-identity'].output.passed == true && steps['screen-sanctions'].output.cleared == true }"
+          next: create-account
+        - when: "${ steps['validate-application'].output.riskTier == 'high' }"
+          next: manual-review
+        - default: true
+          next: reject-application
+
+    - id: manual-review
+      name: Route to Manual Review
+      type: activity
+      activity: onboarding.CreateManualReviewCase
+      input:
+        applicationId: "${ workflow.input.applicationId }"
+        identityResult: "${ steps['verify-identity'].output }"
+        sanctionsResult: "${ steps['screen-sanctions'].output }"
+      output:
+        caseId: "${ step.result.caseId }"
+      compensation:
+        activity: onboarding.CloseManualReviewCase
+        input:
+          caseId: "${ steps['manual-review'].output.caseId }"
+        idempotent: true
+      next: await-manual-decision
+
+    - id: await-manual-decision
+      type: wait
+      duration: 72h
+      next: check-manual-decision
+
+    - id: check-manual-decision
+      type: activity
+      activity: onboarding.GetManualReviewDecision
+      input:
+        caseId: "${ steps['manual-review'].output.caseId }"
+      output:
+        approved: "${ step.result.approved }"
+      compensation:
+        activity: onboarding.VoidManualDecision
+        input:
+          caseId: "${ steps['manual-review'].output.caseId }"
+        idempotent: true
+      next: manual-decision-gate
+
+    - id: manual-decision-gate
+      type: choice
+      choices:
+        - when: "${ steps['check-manual-decision'].output.approved == true }"
+          next: create-account
+        - default: true
+          next: reject-application
+
+    - id: create-account
+      name: Provision Bank Account
+      type: activity
+      activity: accounts.CreateAccount
+      input:
+        applicationId: "${ workflow.input.applicationId }"
+        customerId: "${ workflow.input.customer.id }"
+        productCode: "${ workflow.input.productCode }"
+        riskTier: "${ steps['validate-application'].output.riskTier }"
+      output:
+        accountId: "${ step.result.accountId }"
+        iban: "${ step.result.iban }"
+      compensation:
+        activity: accounts.CloseAccount
+        input:
+          accountId: "${ steps['create-account'].output.accountId }"
+          reason: onboarding_rollback
+        idempotent: true
+        timeout: 5m
+
+    - id: send-welcome
+      name: Send Welcome Communications
+      type: activity
+      activity: notifications.SendWelcomePack
+      input:
+        applicationId: "${ workflow.input.applicationId }"
+        customerEmail: "${ workflow.input.customer.email }"
+        accountId: "${ steps['create-account'].output.accountId }"
+      output:
+        status: "${ step.result.status }"
+      compensation:
+        activity: notifications.RevokeWelcomeAccess
+        input:
+          applicationId: "${ workflow.input.applicationId }"
+        idempotent: true
+
+    - id: reject-application
+      name: Reject Application
+      type: activity
+      activity: onboarding.RejectApplication
+      input:
+        applicationId: "${ workflow.input.applicationId }"
+        reason: "${ context.lastError.message }"
+      compensation:
+        activity: onboarding.ReopenApplication
+        input:
+          applicationId: "${ workflow.input.applicationId }"
+        idempotent: true
