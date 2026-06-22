@@ -1,0 +1,300 @@
+apiVersion: dwosm.io/v1alpha1
+kind: WorkflowDefinition
+metadata:
+  name: payment-transfer-saga
+  version: "2.1.0"
+  description: Cross-border payment transfer with FX quote, compliance hold, dual ledger posting, and settlement.
+  labels:
+    domain: payments
+    pattern: saga
+    region: global
+
+spec:
+  executionMode: saga
+  idempotencyKey: "${ workflow.input.transferId }"
+
+  input:
+    required:
+      - transferId
+      - sourceAccountId
+      - destinationAccountId
+      - amount
+      - currency
+    properties:
+      transferId:
+        type: string
+        format: uuid
+      sourceAccountId:
+        type: string
+      destinationAccountId:
+        type: string
+      amount:
+        type: number
+      currency:
+        type: string
+      destinationCurrency:
+        type: string
+      purposeCode:
+        type: string
+
+  output:
+    transferId: "${ workflow.input.transferId }"
+    settlementReference: "${ steps['confirm-settlement'].output.reference }"
+    fxRate: "${ steps['lock-fx-rate'].output.rate }"
+    status: "${ steps['confirm-settlement'].output.status }"
+
+  defaults:
+    timeout: 1m
+    retry:
+      maxAttempts: 4
+      initialInterval: 500ms
+      maxInterval: 1m
+      backoffCoefficient: 2
+
+  compensation:
+    strategy: reverse-order
+    continueOnError: true
+    maxDuration: 20m
+
+  onError:
+    strategy: compensate
+    terminalStatus: compensated
+
+  eventStore:
+    enabled: true
+    emitStepEvents: true
+    emitCompensationEvents: true
+    correlationId: "${ workflow.input.transferId }"
+    streamPrefix: transfer-saga
+
+  timeouts:
+    execution: 2h
+    run: 90m
+
+  steps:
+    - id: init-transfer-context
+      name: Initialize Transfer Context
+      type: set
+      assign:
+        transferState: starting
+        progressPercent: 0
+        fxQuoteId: "${ workflow.input.transferId }"
+
+    - id: validate-accounts
+      name: Validate Source and Destination Accounts
+      type: activity
+      activity: ledger.ValidateAccounts
+      input:
+        transferId: "${ workflow.input.transferId }"
+        sourceAccountId: "${ workflow.input.sourceAccountId }"
+        destinationAccountId: "${ workflow.input.destinationAccountId }"
+      output:
+        sourceBalance: "${ step.result.sourceBalance }"
+        accountsActive: "${ step.result.accountsActive }"
+      compensation:
+        activity: ledger.ClearValidationMarker
+        input:
+          transferId: "${ workflow.input.transferId }"
+        idempotent: true
+
+    - id: account-validation-gate
+      type: choice
+      choices:
+        - when: "${ steps['validate-accounts'].output.accountsActive == true }"
+          next: lock-fx-rate
+        - default: true
+          next: reject-transfer
+
+    - id: lock-fx-rate
+      name: Lock FX Rate
+      type: activity
+      activity: fx.LockRate
+      input:
+        transferId: "${ workflow.input.transferId }"
+        fromCurrency: "${ workflow.input.currency }"
+        toCurrency: "${ workflow.input.destinationCurrency }"
+        amount: "${ workflow.input.amount }"
+      output:
+        rate: "${ step.result.rate }"
+        quoteId: "${ step.result.quoteId }"
+        expiresAt: "${ step.result.expiresAt }"
+      timeout: 15s
+      compensation:
+        activity: fx.ReleaseRateLock
+        input:
+          quoteId: "${ steps['lock-fx-rate'].output.quoteId }"
+        idempotent: true
+
+    - id: compliance-screening
+      name: AML and Sanctions Screening
+      type: activity
+      activity: compliance.ScreenTransfer
+      input:
+        transferId: "${ workflow.input.transferId }"
+        sourceAccountId: "${ workflow.input.sourceAccountId }"
+        destinationAccountId: "${ workflow.input.destinationAccountId }"
+        amount: "${ workflow.input.amount }"
+        currency: "${ workflow.input.currency }"
+        purposeCode: "${ workflow.input.purposeCode }"
+      output:
+        cleared: "${ step.result.cleared }"
+        holdRequired: "${ step.result.holdRequired }"
+        screeningId: "${ step.result.screeningId }"
+      onError:
+        catch:
+          - errors:
+              - COMPLIANCE_TIMEOUT
+            next: compliance-hold
+      compensation:
+        activity: compliance.ReleaseScreeningHold
+        input:
+          screeningId: "${ steps['compliance-screening'].output.screeningId }"
+        idempotent: true
+
+    - id: compliance-gate
+      type: choice
+      choices:
+        - when: "${ steps['compliance-screening'].output.cleared == true && steps['compliance-screening'].output.holdRequired == false }"
+          next: debit-source
+        - when: "${ steps['compliance-screening'].output.holdRequired == true }"
+          next: compliance-hold
+        - default: true
+          next: reject-transfer
+
+    - id: compliance-hold
+      name: Place Compliance Hold
+      type: activity
+      activity: compliance.PlaceHold
+      input:
+        transferId: "${ workflow.input.transferId }"
+        screeningId: "${ steps['compliance-screening'].output.screeningId }"
+      output:
+        holdId: "${ step.result.holdId }"
+      compensation:
+        activity: compliance.ReleaseHold
+        input:
+          holdId: "${ steps['compliance-hold'].output.holdId }"
+        idempotent: true
+      next: await-compliance-release
+
+    - id: await-compliance-release
+      type: wait
+      duration: 48h
+      next: recheck-compliance
+
+    - id: recheck-compliance
+      type: activity
+      activity: compliance.RecheckHold
+      input:
+        holdId: "${ steps['compliance-hold'].output.holdId }"
+      output:
+        released: "${ step.result.released }"
+      compensation:
+        activity: compliance.VoidRecheck
+        input:
+          holdId: "${ steps['compliance-hold'].output.holdId }"
+        idempotent: true
+      next: compliance-recheck-gate
+
+    - id: compliance-recheck-gate
+      type: choice
+      choices:
+        - when: "${ steps['recheck-compliance'].output.released == true }"
+          next: debit-source
+        - default: true
+          next: reject-transfer
+
+    - id: debit-source
+      name: Debit Source Ledger
+      type: activity
+      activity: ledger.DebitAccount
+      input:
+        transferId: "${ workflow.input.transferId }"
+        accountId: "${ workflow.input.sourceAccountId }"
+        amount: "${ workflow.input.amount }"
+        currency: "${ workflow.input.currency }"
+        idempotencyKey: "${ workflow.input.transferId }"
+      output:
+        debitEntryId: "${ step.result.entryId }"
+      compensation:
+        activity: ledger.CreditAccount
+        input:
+          accountId: "${ workflow.input.sourceAccountId }"
+          amount: "${ workflow.input.amount }"
+          currency: "${ workflow.input.currency }"
+          reversalOf: "${ steps['debit-source'].output.debitEntryId }"
+        idempotent: true
+        order: 2
+
+    - id: credit-destination
+      name: Credit Destination Ledger
+      type: activity
+      activity: ledger.CreditAccount
+      input:
+        transferId: "${ workflow.input.transferId }"
+        accountId: "${ workflow.input.destinationAccountId }"
+        amount: "${ steps['lock-fx-rate'].output.convertedAmount }"
+        currency: "${ workflow.input.destinationCurrency }"
+        fxRate: "${ steps['lock-fx-rate'].output.rate }"
+        idempotencyKey: "${ workflow.input.transferId }"
+      output:
+        creditEntryId: "${ step.result.entryId }"
+      compensation:
+        activity: ledger.DebitAccount
+        input:
+          accountId: "${ workflow.input.destinationAccountId }"
+          amount: "${ steps['lock-fx-rate'].output.convertedAmount }"
+          currency: "${ workflow.input.destinationCurrency }"
+          reversalOf: "${ steps['credit-destination'].output.creditEntryId }"
+        idempotent: true
+        order: 1
+
+    - id: submit-settlement
+      name: Submit to Settlement Network
+      type: activity
+      activity: settlement.SubmitTransfer
+      input:
+        transferId: "${ workflow.input.transferId }"
+        debitEntryId: "${ steps['debit-source'].output.debitEntryId }"
+        creditEntryId: "${ steps['credit-destination'].output.creditEntryId }"
+        quoteId: "${ steps['lock-fx-rate'].output.quoteId }"
+      output:
+        settlementId: "${ step.result.settlementId }"
+      timeout: 5m
+      retry:
+        maxAttempts: 6
+        initialInterval: 5s
+      compensation:
+        activity: settlement.CancelSubmission
+        input:
+          settlementId: "${ steps['submit-settlement'].output.settlementId }"
+        idempotent: true
+
+    - id: confirm-settlement
+      name: Confirm Settlement Completion
+      type: activity
+      activity: settlement.ConfirmSettlement
+      input:
+        transferId: "${ workflow.input.transferId }"
+        settlementId: "${ steps['submit-settlement'].output.settlementId }"
+      output:
+        reference: "${ step.result.reference }"
+        status: "${ step.result.status }"
+      compensation:
+        activity: settlement.ReverseConfirmation
+        input:
+          settlementId: "${ steps['submit-settlement'].output.settlementId }"
+        idempotent: true
+
+    - id: reject-transfer
+      name: Reject Transfer
+      type: activity
+      activity: transfers.RejectTransfer
+      input:
+        transferId: "${ workflow.input.transferId }"
+        reason: "${ context.lastError.message }"
+      compensation:
+        activity: transfers.ClearRejection
+        input:
+          transferId: "${ workflow.input.transferId }"
+        idempotent: true

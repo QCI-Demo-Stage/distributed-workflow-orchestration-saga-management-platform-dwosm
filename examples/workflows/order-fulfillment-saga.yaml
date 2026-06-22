@@ -1,0 +1,231 @@
+apiVersion: dwosm.io/v1alpha1
+kind: WorkflowDefinition
+metadata:
+  name: order-fulfillment-saga
+  version: "1.0.0"
+  description: E-commerce order processing saga with inventory, payment, and shipment steps.
+  labels:
+    domain: commerce
+    pattern: saga
+  annotations:
+    owner: platform-commerce-team
+
+spec:
+  executionMode: saga
+  idempotencyKey: "${ workflow.input.correlationId }"
+
+  input:
+    required:
+      - orderId
+      - customerId
+      - items
+      - correlationId
+    properties:
+      orderId:
+        type: string
+        description: Unique order identifier.
+      customerId:
+        type: string
+      items:
+        type: array
+        description: Line items with sku and quantity.
+      correlationId:
+        type: string
+        format: uuid
+      paymentMethodId:
+        type: string
+
+  output:
+    orderId: "${ workflow.input.orderId }"
+    status: "${ steps['arrange-shipment'].output.status }"
+    shipmentId: "${ steps['arrange-shipment'].output.shipmentId }"
+
+  defaults:
+    timeout: 30s
+    retry:
+      maxAttempts: 3
+      initialInterval: 1s
+      maxInterval: 30s
+      backoffCoefficient: 2
+
+  compensation:
+    strategy: reverse-order
+    continueOnError: true
+    maxDuration: 10m
+
+  onError:
+    strategy: compensate
+    terminalStatus: compensated
+
+  eventStore:
+    enabled: true
+    emitStepEvents: true
+    emitCompensationEvents: true
+    correlationId: "${ workflow.input.correlationId }"
+    streamPrefix: order-saga
+    payloadRedaction:
+      - "$.steps['process-payment'].input.cardToken"
+
+  timeouts:
+    execution: 1h
+    run: 45m
+
+  steps:
+    - id: validate-order
+      name: Validate Order Input
+      type: activity
+      activity: orders.ValidateOrder
+      input:
+        orderId: "${ workflow.input.orderId }"
+        customerId: "${ workflow.input.customerId }"
+        items: "${ workflow.input.items }"
+      output:
+        validated: "${ step.result.valid }"
+        totalAmount: "${ step.result.totalAmount }"
+      compensation:
+        activity: orders.MarkValidationVoid
+        input:
+          orderId: "${ workflow.input.orderId }"
+        idempotent: true
+        when: on-success
+
+    - id: reserve-inventory
+      name: Reserve Inventory
+      type: activity
+      activity: inventory.ReserveStock
+      input:
+        orderId: "${ workflow.input.orderId }"
+        items: "${ workflow.input.items }"
+      output:
+        reservationId: "${ step.result.reservationId }"
+        available: "${ step.result.available }"
+      compensation:
+        activity: inventory.ReleaseStock
+        input:
+          reservationId: "${ steps['reserve-inventory'].output.reservationId }"
+          orderId: "${ workflow.input.orderId }"
+        idempotent: true
+        timeout: 15s
+        retry:
+          maxAttempts: 5
+          initialInterval: 2s
+
+    - id: check-inventory
+      name: Inventory Availability Gate
+      type: choice
+      choices:
+        - when: "${ steps['reserve-inventory'].output.available == true }"
+          next: process-payment
+        - default: true
+          next: inventory-unavailable
+
+    - id: inventory-unavailable
+      name: Handle Inventory Shortage
+      type: activity
+      activity: orders.NotifyInventoryShortage
+      input:
+        orderId: "${ workflow.input.orderId }"
+        customerId: "${ workflow.input.customerId }"
+      compensation:
+        activity: orders.ClearShortageNotification
+        input:
+          orderId: "${ workflow.input.orderId }"
+        idempotent: true
+      next: fail-order
+
+    - id: process-payment
+      name: Process Payment
+      type: activity
+      activity: payments.ChargeCustomer
+      timeout: 45s
+      input:
+        orderId: "${ workflow.input.orderId }"
+        customerId: "${ workflow.input.customerId }"
+        amount: "${ steps['validate-order'].output.totalAmount }"
+        paymentMethodId: "${ workflow.input.paymentMethodId }"
+        idempotencyKey: "${ workflow.input.correlationId }"
+      output:
+        chargeId: "${ step.result.chargeId }"
+        status: "${ step.result.status }"
+      retry:
+        maxAttempts: 2
+        nonRetryableErrors:
+          - PAYMENT_DECLINED
+          - INSUFFICIENT_FUNDS
+      compensation:
+        activity: payments.RefundCharge
+        input:
+          chargeId: "${ steps['process-payment'].output.chargeId }"
+          orderId: "${ workflow.input.orderId }"
+        idempotent: true
+        when: on-success
+
+    - id: check-payment
+      name: Payment Result Gate
+      type: choice
+      choices:
+        - when: "${ steps['process-payment'].output.status == 'succeeded' }"
+          next: arrange-shipment
+        - when: "${ steps['process-payment'].output.status == 'requires_action' }"
+          next: await-payment-confirmation
+        - default: true
+          next: fail-order
+
+    - id: await-payment-confirmation
+      name: Wait for 3DS Confirmation
+      type: wait
+      duration: 15m
+      next: verify-payment
+
+    - id: verify-payment
+      name: Verify Payment After 3DS
+      type: activity
+      activity: payments.VerifyCharge
+      input:
+        chargeId: "${ steps['process-payment'].output.chargeId }"
+      output:
+        status: "${ step.result.status }"
+      compensation:
+        activity: payments.RefundCharge
+        input:
+          chargeId: "${ steps['process-payment'].output.chargeId }"
+        idempotent: true
+      next: check-verified-payment
+
+    - id: check-verified-payment
+      type: choice
+      choices:
+        - when: "${ steps['verify-payment'].output.status == 'succeeded' }"
+          next: arrange-shipment
+        - default: true
+          next: fail-order
+
+    - id: arrange-shipment
+      name: Arrange Shipment
+      type: activity
+      activity: shipping.CreateShipment
+      input:
+        orderId: "${ workflow.input.orderId }"
+        reservationId: "${ steps['reserve-inventory'].output.reservationId }"
+        customerId: "${ workflow.input.customerId }"
+      output:
+        shipmentId: "${ step.result.shipmentId }"
+        status: "${ step.result.status }"
+      compensation:
+        activity: shipping.CancelShipment
+        input:
+          shipmentId: "${ steps['arrange-shipment'].output.shipmentId }"
+        idempotent: true
+
+    - id: fail-order
+      name: Mark Order Failed
+      type: activity
+      activity: orders.MarkOrderFailed
+      input:
+        orderId: "${ workflow.input.orderId }"
+        reason: "${ context.lastError.code }"
+      compensation:
+        activity: orders.ClearFailedStatus
+        input:
+          orderId: "${ workflow.input.orderId }"
+        idempotent: true

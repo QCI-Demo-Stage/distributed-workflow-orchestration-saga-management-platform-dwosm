@@ -1,0 +1,500 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dwosm.io/schemas/workflow-dsl/v1alpha1/workflow.schema.json",
+  "title": "DWOSM Workflow DSL",
+  "description": "JSON Schema for the Distributed Workflow Orchestration & Saga Management Platform (DWOSM) workflow definition language.",
+  "type": "object",
+  "required": ["apiVersion", "kind", "metadata", "spec"],
+  "additionalProperties": false,
+  "properties": {
+    "apiVersion": {
+      "type": "string",
+      "const": "dwosm.io/v1alpha1",
+      "description": "API version of the workflow DSL."
+    },
+    "kind": {
+      "type": "string",
+      "const": "WorkflowDefinition",
+      "description": "Resource kind; must be WorkflowDefinition."
+    },
+    "metadata": {
+      "$ref": "#/$defs/metadata"
+    },
+    "spec": {
+      "$ref": "#/$defs/workflowSpec"
+    }
+  },
+  "$defs": {
+    "metadata": {
+      "type": "object",
+      "required": ["name", "version"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{1,62}[a-z0-9]$",
+          "description": "Unique workflow name (DNS-like label, 3-64 chars)."
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^\\d+\\.\\d+\\.\\d+(-[a-zA-Z0-9.-]+)?$",
+          "description": "Semantic version of this workflow definition."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "labels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "maxLength": 63
+          }
+        },
+        "annotations": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "maxLength": 256
+          }
+        }
+      }
+    },
+    "workflowSpec": {
+      "type": "object",
+      "required": ["executionMode", "steps"],
+      "additionalProperties": false,
+      "properties": {
+        "executionMode": {
+          "type": "string",
+          "enum": ["saga", "workflow"],
+          "description": "saga enables compensation on failure; workflow is forward-only."
+        },
+        "idempotencyKey": {
+          "$ref": "#/$defs/expression",
+          "description": "Expression resolving to a stable key for deduplication."
+        },
+        "input": {
+          "$ref": "#/$defs/ioSchema"
+        },
+        "output": {
+          "$ref": "#/$defs/outputMapping"
+        },
+        "defaults": {
+          "$ref": "#/$defs/stepDefaults"
+        },
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/step"
+          }
+        },
+        "compensation": {
+          "$ref": "#/$defs/compensationPolicy"
+        },
+        "onError": {
+          "$ref": "#/$defs/errorPolicy"
+        },
+        "eventStore": {
+          "$ref": "#/$defs/eventStoreConfig"
+        },
+        "timeouts": {
+          "$ref": "#/$defs/workflowTimeouts"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "executionMode": { "const": "saga" }
+            }
+          },
+          "then": {
+            "properties": {
+              "steps": {
+                "items": {
+                  "allOf": [
+                    {
+                      "if": {
+                        "properties": {
+                          "type": { "const": "activity" }
+                        },
+                        "required": ["type"]
+                      },
+                      "then": {
+                        "required": ["compensation"]
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "ioSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema": {
+          "type": "object",
+          "description": "Inline JSON Schema for validating workflow input at start."
+        },
+        "required": {
+          "type": "array",
+          "items": { "type": "string" },
+          "uniqueItems": true
+        },
+        "properties": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/ioProperty"
+          }
+        }
+      }
+    },
+    "ioProperty": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["string", "number", "integer", "boolean", "object", "array"]
+        },
+        "description": { "type": "string" },
+        "format": { "type": "string" },
+        "default": {}
+      }
+    },
+    "outputMapping": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/expression"
+      },
+      "description": "Maps workflow output fields from step results and context."
+    },
+    "stepDefaults": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "timeout": { "$ref": "#/$defs/duration" },
+        "retry": { "$ref": "#/$defs/retryPolicy" },
+        "heartbeatTimeout": { "$ref": "#/$defs/duration" }
+      }
+    },
+    "step": {
+      "type": "object",
+      "required": ["id", "type"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{1,62}[a-z0-9]$"
+        },
+        "name": { "type": "string", "maxLength": 128 },
+        "type": {
+          "type": "string",
+          "enum": ["activity", "choice", "parallel", "wait", "subworkflow", "set", "noop"]
+        },
+        "description": { "type": "string", "maxLength": 512 },
+        "timeout": { "$ref": "#/$defs/duration" },
+        "retry": { "$ref": "#/$defs/retryPolicy" },
+        "input": { "$ref": "#/$defs/inputMapping" },
+        "output": { "$ref": "#/$defs/outputMapping" },
+        "next": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{1,62}[a-z0-9]$",
+          "description": "Explicit next step id; omit to follow array order."
+        },
+        "activity": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "taskQueue": { "type": "string", "maxLength": 128 },
+        "choices": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/choiceBranch" }
+        },
+        "branches": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 16,
+          "items": { "$ref": "#/$defs/parallelBranch" }
+        },
+        "join": {
+          "type": "string",
+          "enum": ["all", "any", "first"],
+          "default": "all"
+        },
+        "duration": { "$ref": "#/$defs/duration" },
+        "workflowRef": { "$ref": "#/$defs/workflowRef" },
+        "assign": {
+          "$ref": "#/$defs/assignMapping"
+        },
+        "compensation": { "$ref": "#/$defs/compensationBlock" },
+        "onError": { "$ref": "#/$defs/stepErrorPolicy" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "type": { "const": "activity" } }, "required": ["type"] },
+          "then": { "required": ["activity"] }
+        },
+        {
+          "if": { "properties": { "type": { "const": "choice" } }, "required": ["type"] },
+          "then": { "required": ["choices"] }
+        },
+        {
+          "if": { "properties": { "type": { "const": "parallel" } }, "required": ["type"] },
+          "then": { "required": ["branches"] }
+        },
+        {
+          "if": { "properties": { "type": { "const": "wait" } }, "required": ["type"] },
+          "then": { "required": ["duration"] }
+        },
+        {
+          "if": { "properties": { "type": { "const": "subworkflow" } }, "required": ["type"] },
+          "then": { "required": ["workflowRef"] }
+        },
+        {
+          "if": { "properties": { "type": { "const": "set" } }, "required": ["type"] },
+          "then": { "required": ["assign"] }
+        }
+      ]
+    },
+    "choiceBranch": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "when": { "$ref": "#/$defs/expression" },
+        "next": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{1,62}[a-z0-9]$"
+        },
+        "default": { "type": "boolean", "const": true }
+      },
+      "oneOf": [
+        { "required": ["when", "next"] },
+        { "required": ["default", "next"] }
+      ]
+    },
+    "parallelBranch": {
+      "type": "object",
+      "required": ["id", "steps"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{1,62}[a-z0-9]$"
+        },
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": { "$ref": "#/$defs/step" }
+        }
+      }
+    },
+    "inputMapping": {
+      "type": "object",
+      "additionalProperties": {
+        "anyOf": [
+          { "type": "object", "additionalProperties": true },
+          { "type": "array" },
+          { "type": "string" },
+          { "type": "number" },
+          { "type": "integer" },
+          { "type": "boolean" },
+          { "type": "null" }
+        ]
+      },
+      "description": "Activity input payload; values may be literals or DEL expressions."
+    },
+    "assignMapping": {
+      "type": "object",
+      "additionalProperties": {
+        "anyOf": [
+          { "$ref": "#/$defs/expression" },
+          { "type": "string" },
+          { "type": "number" },
+          { "type": "integer" },
+          { "type": "boolean" },
+          { "type": "null" }
+        ]
+      },
+      "description": "Context assignments; values may be literals or DEL expressions."
+    },
+    "compensationBlock": {
+      "type": "object",
+      "required": ["activity", "input"],
+      "additionalProperties": false,
+      "properties": {
+        "activity": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Compensating activity identifier (service.Method)."
+        },
+        "taskQueue": { "type": "string", "maxLength": 128 },
+        "input": { "$ref": "#/$defs/inputMapping" },
+        "output": { "$ref": "#/$defs/outputMapping" },
+        "idempotent": {
+          "type": "boolean",
+          "default": true,
+          "description": "Compensation must be safe to retry."
+        },
+        "timeout": { "$ref": "#/$defs/duration" },
+        "retry": { "$ref": "#/$defs/retryPolicy" },
+        "when": {
+          "type": "string",
+          "enum": ["always", "on-success", "on-failure"],
+          "default": "on-success",
+          "description": "When the forward step is considered compensatable."
+        },
+        "order": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Optional explicit compensation order; lower runs first during rollback."
+        }
+      }
+    },
+    "compensationPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "strategy": {
+          "type": "string",
+          "enum": ["reverse-order", "explicit-order", "parallel"],
+          "default": "reverse-order"
+        },
+        "continueOnError": {
+          "type": "boolean",
+          "default": true,
+          "description": "Continue compensating remaining steps if one compensation fails."
+        },
+        "maxDuration": { "$ref": "#/$defs/duration" }
+      }
+    },
+    "errorPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "strategy": {
+          "type": "string",
+          "enum": ["compensate", "fail", "retry-workflow"],
+          "default": "compensate"
+        },
+        "retryWorkflow": { "$ref": "#/$defs/retryPolicy" },
+        "terminalStatus": {
+          "type": "string",
+          "enum": ["failed", "compensated", "cancelled"],
+          "default": "compensated"
+        }
+      }
+    },
+    "stepErrorPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "catch": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["errors", "next"],
+            "additionalProperties": false,
+            "properties": {
+              "errors": {
+                "type": "array",
+                "minItems": 1,
+                "items": { "type": "string" }
+              },
+              "next": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]{1,62}[a-z0-9]$"
+              }
+            }
+          }
+        },
+        "retry": { "$ref": "#/$defs/retryPolicy" }
+      }
+    },
+    "retryPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "maxAttempts": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50,
+          "default": 3
+        },
+        "initialInterval": { "$ref": "#/$defs/duration" },
+        "maxInterval": { "$ref": "#/$defs/duration" },
+        "backoffCoefficient": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 10,
+          "default": 2
+        },
+        "nonRetryableErrors": {
+          "type": "array",
+          "items": { "type": "string" },
+          "uniqueItems": true
+        }
+      }
+    },
+    "eventStoreConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "emitStepEvents": { "type": "boolean", "default": true },
+        "emitCompensationEvents": { "type": "boolean", "default": true },
+        "correlationId": { "$ref": "#/$defs/expression" },
+        "streamPrefix": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,30}[a-z0-9]$"
+        },
+        "payloadRedaction": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "JSONPath expressions for fields to redact in emitted events."
+        }
+      }
+    },
+    "workflowTimeouts": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "execution": { "$ref": "#/$defs/duration" },
+        "run": { "$ref": "#/$defs/duration" }
+      }
+    },
+    "workflowRef": {
+      "type": "object",
+      "required": ["name", "version"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{1,62}[a-z0-9]$"
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^\\d+\\.\\d+\\.\\d+(-[a-zA-Z0-9.-]+)?$"
+        },
+        "input": { "$ref": "#/$defs/inputMapping" }
+      }
+    },
+    "duration": {
+      "type": "string",
+      "pattern": "^([0-9]+(ms|s|m|h|d))(\\s+[0-9]+(ms|s|m|h|d))*$",
+      "description": "Duration literal, e.g. 30s, 5m, 1h 30m."
+    },
+    "expression": {
+      "type": "string",
+      "pattern": "^\\$\\{[^}]+\\}$",
+      "description": "DWOSM Expression Language (DEL) reference, e.g. ${ workflow.input.orderId }."
+    }
+  }
+}
