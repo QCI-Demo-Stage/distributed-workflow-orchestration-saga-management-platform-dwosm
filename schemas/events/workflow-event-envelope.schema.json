@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dwosm.io/schemas/events/v1alpha1/workflow-event-envelope.schema.json",
+  "title": "DWOSM Workflow Event Envelope",
+  "description": "Common envelope for all workflow lifecycle events emitted to the Event Store.",
+  "type": "object",
+  "required": [
+    "eventId",
+    "eventType",
+    "eventVersion",
+    "occurredAt",
+    "correlationId",
+    "workflowInstanceId",
+    "workflowName",
+    "workflowVersion",
+    "payload"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "eventId": {
+      "type": "string",
+      "format": "uuid",
+      "description": "Unique event identifier (UUID v7 recommended)."
+    },
+    "eventType": {
+      "type": "string",
+      "description": "Event discriminator.",
+      "enum": [
+        "WorkflowStarted",
+        "StepScheduled",
+        "StepCompleted",
+        "StepFailed",
+        "CompensationPhaseStarted",
+        "CompensationScheduled",
+        "CompensationCompleted",
+        "CompensationFailed",
+        "CompensationSkipped",
+        "CompensationPhaseTimedOut",
+        "WorkflowCompleted",
+        "WorkflowCompensated",
+        "WorkflowFailed"
+      ]
+    },
+    "eventVersion": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+(-[a-zA-Z0-9.-]+)?$",
+      "description": "Payload schema version (semver)."
+    },
+    "occurredAt": {
+      "type": "string",
+      "format": "date-time",
+      "description": "UTC timestamp when the event occurred."
+    },
+    "correlationId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "Business correlation identifier for tracing."
+    },
+    "workflowInstanceId": {
+      "type": "string",
+      "format": "uuid",
+      "description": "Immutable workflow instance identifier."
+    },
+    "workflowName": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{1,62}[a-z0-9]$",
+      "description": "Workflow definition name from metadata.name."
+    },
+    "workflowVersion": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+(-[a-zA-Z0-9.-]+)?$",
+      "description": "Workflow definition version from metadata.version."
+    },
+    "causationId": {
+      "type": "string",
+      "format": "uuid",
+      "description": "eventId of the prior event that directly caused this event."
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Engine metadata (region, shard, engine version)."
+    },
+    "payload": {
+      "type": "object",
+      "description": "Type-specific payload; see compensation-events.schema.json for compensation types."
+    }
+  }
+}
