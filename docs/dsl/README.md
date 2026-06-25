@@ -7,6 +7,7 @@ Domain-driven workflow and saga definition language for the Distributed Workflow
 | Path | Description |
 |------|-------------|
 | [workflow-dsl-spec.md](./workflow-dsl-spec.md) | Normative DSL specification |
+| [../compensation/compensation-strategy.md](../compensation/compensation-strategy.md) | Runtime compensation strategy (ordering, idempotency, events) |
 | [../../schemas/workflow-dsl/workflow.schema.json](../../schemas/workflow-dsl/workflow.schema.json) | JSON Schema grammar |
 | [../../examples/workflows/](../../examples/workflows/) | Reference workflow definitions |
 

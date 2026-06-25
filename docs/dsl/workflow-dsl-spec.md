@@ -624,4 +624,4 @@ ${ context.workflowInstanceId }
 
 ---
 
-*This specification is the foundation for Core Orchestration Engine implementation. Subsequent epics will implement the parser, state machine executor, and SDK bindings described herein.*
+*This specification is the foundation for Core Orchestration Engine implementation. For runtime compensation behavior (ordering, idempotency, timeouts, retries, and event schemas), see the [Compensation Strategy](../compensation/compensation-strategy.md). Subsequent epics will implement the parser, state machine executor, and SDK bindings described herein.*

@@ -1,0 +1,485 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dwosm.io/schemas/events/v1alpha1/compensation-events.schema.json",
+  "title": "DWOSM Compensation Event Payloads",
+  "description": "Payload schemas for compensation-related workflow events. Each payload is nested inside the workflow event envelope.",
+  "$defs": {
+    "duration": {
+      "type": "string",
+      "pattern": "^([0-9]+(ms|s|m|h|d))(\\s+[0-9]+(ms|s|m|h|d))*$",
+      "description": "Duration literal, e.g. 30s, 5m, 1h 30m."
+    },
+    "retryPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "maxAttempts": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        },
+        "initialInterval": { "$ref": "#/$defs/duration" },
+        "maxInterval": { "$ref": "#/$defs/duration" },
+        "backoffCoefficient": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 10
+        },
+        "nonRetryableErrors": {
+          "type": "array",
+          "items": { "type": "string" },
+          "uniqueItems": true
+        }
+      }
+    },
+    "errorDetail": {
+      "type": "object",
+      "required": ["code", "message"],
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "details": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    },
+    "compensationTrigger": {
+      "type": "string",
+      "enum": [
+        "step-failure",
+        "workflow-timeout",
+        "run-timeout",
+        "cancellation",
+        "subworkflow-failure",
+        "manual"
+      ],
+      "description": "Reason compensation was triggered."
+    },
+    "orderingStrategy": {
+      "type": "string",
+      "enum": ["reverse-order", "explicit-order", "parallel"]
+    },
+    "stackEntry": {
+      "type": "object",
+      "required": ["stepId", "compensationActivity", "idempotencyKey", "stackPosition"],
+      "additionalProperties": false,
+      "properties": {
+        "stepId": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{1,62}[a-z0-9]$"
+        },
+        "forwardActivity": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "compensationActivity": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "pattern": "^comp:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[a-z][a-z0-9-]{1,62}[a-z0-9]:\\d+$"
+        },
+        "stackPosition": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "1-based position in the compensation stack."
+        },
+        "explicitOrder": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Per-step compensation.order when using explicit-order strategy."
+        },
+        "when": {
+          "type": "string",
+          "enum": ["always", "on-success", "on-failure"]
+        }
+      }
+    },
+    "CompensationPhaseStarted": {
+      "type": "object",
+      "required": [
+        "trigger",
+        "orderingStrategy",
+        "stackSize",
+        "stack",
+        "maxDuration",
+        "continueOnError"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "trigger": { "$ref": "#/$defs/compensationTrigger" },
+        "triggerStepId": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{1,62}[a-z0-9]$",
+          "description": "Step that caused compensation (when trigger is step-failure)."
+        },
+        "orderingStrategy": { "$ref": "#/$defs/orderingStrategy" },
+        "stackSize": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "stack": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/stackEntry" }
+        },
+        "maxDuration": { "$ref": "#/$defs/duration" },
+        "continueOnError": { "type": "boolean" },
+        "triggerError": { "$ref": "#/$defs/errorDetail" }
+      }
+    },
+    "CompensationScheduled": {
+      "type": "object",
+      "required": [
+        "stepId",
+        "compensationActivity",
+        "idempotencyKey",
+        "stackPosition",
+        "stackSize",
+        "orderingStrategy",
+        "trigger",
+        "input",
+        "timeout",
+        "retryPolicy"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "stepId": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{1,62}[a-z0-9]$"
+        },
+        "forwardActivity": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "compensationActivity": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "pattern": "^comp:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[a-z][a-z0-9-]{1,62}[a-z0-9]:\\d+$"
+        },
+        "stackPosition": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "stackSize": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "orderingStrategy": { "$ref": "#/$defs/orderingStrategy" },
+        "trigger": { "$ref": "#/$defs/compensationTrigger" },
+        "triggerStepId": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{1,62}[a-z0-9]$"
+        },
+        "input": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Resolved compensation input including engine-injected idempotencyKey."
+        },
+        "timeout": { "$ref": "#/$defs/duration" },
+        "retryPolicy": { "$ref": "#/$defs/retryPolicy" },
+        "attempt": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1,
+          "description": "Compensation attempt number (incremented on manual re-compensation)."
+        },
+        "retryCount": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0,
+          "description": "Current retry count within this attempt."
+        }
+      }
+    },
+    "CompensationCompleted": {
+      "type": "object",
+      "required": [
+        "stepId",
+        "compensationActivity",
+        "idempotencyKey",
+        "durationMs"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "stepId": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{1,62}[a-z0-9]$"
+        },
+        "compensationActivity": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "pattern": "^comp:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[a-z][a-z0-9-]{1,62}[a-z0-9]:\\d+$"
+        },
+        "durationMs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "retryCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "output": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Compensation activity result (may be redacted)."
+        },
+        "alreadyCompensated": {
+          "type": "boolean",
+          "default": false,
+          "description": "True when result was served from idempotency cache or worker reported prior undo."
+        },
+        "replayed": {
+          "type": "boolean",
+          "default": false,
+          "description": "True when event emitted from idempotency cache hit without worker dispatch."
+        }
+      }
+    },
+    "CompensationFailed": {
+      "type": "object",
+      "required": [
+        "stepId",
+        "compensationActivity",
+        "idempotencyKey",
+        "retryable",
+        "attemptsExhausted",
+        "error",
+        "continueOnError"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "stepId": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{1,62}[a-z0-9]$"
+        },
+        "compensationActivity": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "pattern": "^comp:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[a-z][a-z0-9-]{1,62}[a-z0-9]:\\d+$"
+        },
+        "retryable": { "type": "boolean" },
+        "attemptsExhausted": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "error": { "$ref": "#/$defs/errorDetail" },
+        "continueOnError": { "type": "boolean" },
+        "durationMs": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "CompensationSkipped": {
+      "type": "object",
+      "required": ["stepId", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "stepId": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{1,62}[a-z0-9]$"
+        },
+        "compensationActivity": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "when-filter",
+            "phase-timeout",
+            "already-compensated",
+            "operator-skip"
+          ]
+        }
+      }
+    },
+    "CompensationPhaseTimedOut": {
+      "type": "object",
+      "required": [
+        "maxDuration",
+        "elapsedMs",
+        "completedCount",
+        "skippedCount",
+        "failedCount",
+        "remainingCount"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "maxDuration": { "$ref": "#/$defs/duration" },
+        "elapsedMs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "completedCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "skippedCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "failedCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "remainingCount": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "WorkflowCompensated": {
+      "type": "object",
+      "required": [
+        "trigger",
+        "orderingStrategy",
+        "totalCompensations",
+        "completedCount",
+        "failedCount",
+        "skippedCount",
+        "phaseDurationMs"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "trigger": { "$ref": "#/$defs/compensationTrigger" },
+        "orderingStrategy": { "$ref": "#/$defs/orderingStrategy" },
+        "totalCompensations": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "completedCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "failedCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "skippedCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "phaseDurationMs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "partialCompensation": {
+          "type": "boolean",
+          "default": false,
+          "description": "True when continueOnError=true and one or more compensations failed."
+        },
+        "failedSteps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["stepId", "error"],
+            "additionalProperties": false,
+            "properties": {
+              "stepId": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]{1,62}[a-z0-9]$"
+              },
+              "error": { "$ref": "#/$defs/errorDetail" }
+            }
+          }
+        }
+      }
+    },
+    "idempotencyRecord": {
+      "type": "object",
+      "required": [
+        "idempotencyKey",
+        "workflowInstanceId",
+        "stepId",
+        "compensationActivity",
+        "status",
+        "attempt",
+        "createdAt",
+        "updatedAt",
+        "expiresAt"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "idempotencyKey": {
+          "type": "string",
+          "pattern": "^comp:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[a-z][a-z0-9-]{1,62}[a-z0-9]:\\d+$"
+        },
+        "workflowInstanceId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "stepId": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{1,62}[a-z0-9]$"
+        },
+        "compensationActivity": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "status": {
+          "type": "string",
+          "enum": ["in-flight", "completed", "failed", "failed-terminal"]
+        },
+        "attempt": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "result": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "error": { "$ref": "#/$defs/errorDetail" },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "description": "Compensation idempotency store record schema (Redis/KV)."
+    }
+  },
+  "oneOf": [
+    { "$ref": "#/$defs/CompensationPhaseStarted" },
+    { "$ref": "#/$defs/CompensationScheduled" },
+    { "$ref": "#/$defs/CompensationCompleted" },
+    { "$ref": "#/$defs/CompensationFailed" },
+    { "$ref": "#/$defs/CompensationSkipped" },
+    { "$ref": "#/$defs/CompensationPhaseTimedOut" },
+    { "$ref": "#/$defs/WorkflowCompensated" }
+  ]
+}
