@@ -1,0 +1,15 @@
+{
+  "name": "dwosm-workflow-dsl",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Validation tooling for DWOSM workflow DSL definitions",
+  "scripts": {
+    "validate:workflows": "node scripts/validate-workflows.js",
+    "validate:schema": "node scripts/validate-workflows.js --schema-only"
+  },
+  "dependencies": {
+    "ajv": "^8.17.1",
+    "ajv-formats": "^3.0.1",
+    "yaml": "^2.6.1"
+  }
+}
